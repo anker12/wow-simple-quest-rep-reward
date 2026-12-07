@@ -7,6 +7,9 @@ shows reputation next to the other quest rewards.
 - **Reputation window** (`/rep`, the minimap button, or **Quests** in the Reputation tab's faction details)
   styled like the achievements window:
   - **Summary**: how much reputation is still available from quests, per faction.
+  - **Where to go**: zones ranked by how much reputation is still available there (for one faction or all),
+    counting quests by where you pick them up. Expand a zone to see its quest hubs (givers standing close
+    together) with map pins, and the quests at each. Uses the same filters as the rest of the window.
   - **One list per faction**: every quest your character can do, with its reputation, level, zone and status
     (done, in your log, available, needs an earlier quest, needs a higher level).
   - Click a quest to see its **quest chain** with progress, **where it starts**, a **map pin** button

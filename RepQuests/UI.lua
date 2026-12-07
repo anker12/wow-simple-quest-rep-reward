@@ -19,6 +19,7 @@ local selected = "summary"  -- "summary" or a factionID
 local expanded = {}         -- [questID] = true
 local searchText = ""
 local profile
+local summaries          -- cached per refresh: faction summaries with quests
 
 ---------------------------------------------------------------------------
 -- Small helpers
@@ -488,6 +489,30 @@ local function BuildFrame()
     SetupSortMenu(sortDD)
     strip.Sort = sortDD
 
+    local routeDD = CreateFrame("DropdownButton", nil, strip, "WowStyle1DropdownTemplate")
+    routeDD:SetWidth(170)
+    routeDD:SetPoint("RIGHT", -4, 0)
+    routeDD:SetupMenu(function(_, root)
+        root:CreateRadio("All factions", function() return ns.db.routeFaction == nil end,
+            function() ns.db.routeFaction = nil; UI.RefreshList() end)
+        root:CreateDivider()
+        for _, sm in ipairs(summaries or {}) do
+            if sm.left > 0 then
+                local fid = sm.factionID
+                root:CreateRadio(("%s |cff999999(%s)|r"):format(sm.name, ns.FormatRep(sm.remaining)),
+                    function() return ns.db.routeFaction == fid end,
+                    function() ns.db.routeFaction = fid; UI.RefreshList() end)
+            end
+        end
+        if root.SetScrollMode then root:SetScrollMode(400) end
+    end)
+    if routeDD.SetSelectionText then
+        routeDD:SetSelectionText(function()
+            return ns.db.routeFaction and (ns.FactionName(ns.db.routeFaction) or "?") or "All factions"
+        end)
+    end
+    strip.Route = routeDD
+
     local filterDD = CreateFrame("DropdownButton", nil, strip, "WowStyle1FilterDropdownTemplate")
     filterDD:SetPoint("RIGHT", sortDD, "LEFT", -8, 0)
     SetupFilterMenu(filterDD)
@@ -595,10 +620,9 @@ local function CategoryButton(i)
     return b
 end
 
-local summaries -- cached per refresh: list of faction summaries with quests
 
 local function RefreshCategories()
-    local list = { { key = "summary", name = "Summary" } }
+    local list = { { key = "summary", name = "Summary" }, { key = "route", name = "Where to go" } }
     for _, s in ipairs(summaries) do
         list[#list + 1] = { key = s.factionID, name = s.name, summary = s }
     end
@@ -996,6 +1020,7 @@ local SORTS = {
 
 local function HideContent()
     for _, r in ipairs(frame.rows) do r:Hide() end
+    for _, r in ipairs(frame.routeRows or {}) do r:Hide() end
     for _, b in ipairs(frame.bars) do b:Hide() end
     for _, h in ipairs(frame.headers or {}) do h:Hide() end
     frame.Message:Hide()
@@ -1148,19 +1173,253 @@ local function ShowFaction(factionID)
     frame.Content:SetHeight(y + 10)
 end
 
+---------------------------------------------------------------------------
+-- Where to go: zones ranked by reputation still available there
+---------------------------------------------------------------------------
+
+local routeExpanded = {}   -- [zoneName] = true
+
+-- Reputation a quest counts for in the route: one faction, or all positive rep.
+local function RouteAmount(info)
+    local fid = ns.db.routeFaction
+    if fid then return Data.RepFor(info, fid) end
+    local total = 0
+    for _, r in ipairs(info.rep) do
+        if r.amount > 0 and ns.FactionName(r.factionID) then total = total + r.amount end
+    end
+    return total
+end
+
+local function ComputeRoute()
+    local zones, list, seen = {}, {}, {}
+    local factions = ns.db.routeFaction and { ns.db.routeFaction } or Data.factions
+    for _, fid in ipairs(factions) do
+        for _, info in ipairs(Data.FactionQuests(fid, profile)) do
+            if not seen[info.id] then
+                seen[info.id] = true
+                local status = profile.Status(info)
+                local amount = RouteAmount(info)
+                if status ~= "done" and not info.repeatable and amount > 0 and PassesFilters(info, status) then
+                    local g = Data.Giver(info)
+                    local name = (g and g.areaID and Data.AreaName(g.areaID)) or ZoneOf(info)
+                    local z = zones[name]
+                    if not z then
+                        z = { name = name, rep = 0, count = 0, ready = 0, quests = {} }
+                        zones[name] = z
+                        list[#list + 1] = z
+                    end
+                    z.rep = z.rep + amount
+                    z.count = z.count + 1
+                    if status == "available" or status == "active" or status == "complete" then z.ready = z.ready + 1 end
+                    local lvl = QuestLevel(info)
+                    if lvl > 0 then
+                        z.minL = math.min(z.minL or lvl, lvl)
+                        z.maxL = math.max(z.maxL or lvl, lvl)
+                    end
+                    z.quests[#z.quests + 1] = { info = info, status = status, amount = amount, giver = g }
+                end
+            end
+        end
+    end
+    table.sort(list, function(a, b)
+        if a.rep ~= b.rep then return a.rep > b.rep end
+        return a.count > b.count
+    end)
+    return list
+end
+
+-- Groups a zone's quests by quest givers standing close together.
+local function Hubs(z)
+    local hubs, loose = {}, nil
+    for _, e in ipairs(z.quests) do
+        local g = e.giver
+        local hub
+        if g and g.x then
+            for _, h in ipairs(hubs) do
+                if h.x and h.areaID == g.areaID and (h.x - g.x) ^ 2 + (h.y - g.y) ^ 2 <= 36 then hub = h break end
+            end
+            if not hub then
+                hub = { x = g.x, y = g.y, areaID = g.areaID, rep = 0, quests = {}, names = {} }
+                hubs[#hubs + 1] = hub
+            end
+        else
+            loose = loose or { rep = 0, quests = {}, names = {} }
+            hub = loose
+        end
+        hub.rep = hub.rep + e.amount
+        hub.quests[#hub.quests + 1] = e
+        if g and g.name then hub.names[g.name] = (hub.names[g.name] or 0) + 1 end
+    end
+    for _, h in ipairs(hubs) do
+        local best, n = nil, 0
+        for name, c in pairs(h.names) do if c > n then best, n = name, c end end
+        h.name = best
+    end
+    table.sort(hubs, function(a, b) return a.rep > b.rep end)
+    if loose then loose.name = "Elsewhere (starts from an item or an unknown spot)"; hubs[#hubs + 1] = loose end
+    for _, h in ipairs(hubs) do
+        table.sort(h.quests, function(a, b)
+            if a.amount ~= b.amount then return a.amount > b.amount end
+            return a.info.name < b.info.name
+        end)
+    end
+    return hubs
+end
+
+local function RouteRow(i)
+    frame.routeRows = frame.routeRows or {}
+    local row = frame.routeRows[i]
+    if row then return row end
+    row = CreateFrame("Button", nil, frame.Content, "TooltipBorderBackdropTemplate")
+    row:SetWidth(474)
+    row:SetBackdropBorderColor(RED_BORDER[1], RED_BORDER[2], RED_BORDER[3])
+    row.Background = Tex(row, "BACKGROUND", ACH .. "UI-Achievement-Parchment-Horizontal")
+    row.Background:SetPoint("TOPLEFT", 3, -3)
+    row.Background:SetPoint("BOTTOMRIGHT", -3, 3)
+    row.TitleBar = Tex(row, "ARTWORK", ACH .. "UI-Achievement-Borders", 0, 1, 0.66015625, 0.73828125)
+    row.TitleBar:SetHeight(24)
+    row.TitleBar:SetPoint("TOPLEFT", 5, -4)
+    row.TitleBar:SetPoint("TOPRIGHT", -5, -4)
+    row.TitleBar:SetAlpha(0.8)
+    row.Rank = FS(row, "OVERLAY", "GameFontNormalHuge", "GameFontNormalLarge")
+    row.Rank:SetPoint("TOPLEFT", 12, -20)
+    row.Rank:SetWidth(36)
+    row.Label = FS(row, "OVERLAY", "GameFontHighlightMedium", "GameFontHighlight")
+    row.Label:SetPoint("TOP", row.TitleBar, "TOP", -10, -3)
+    row.Label:SetWidth(330)
+    row.Label:SetWordWrap(false)
+    row.Description = FS(row, "OVERLAY", "AchievementDescriptionFont", "GameFontHighlightSmall")
+    row.Description:SetPoint("TOP", -10, -30)
+    row.Description:SetWidth(330)
+    row.Description:SetTextColor(0, 0, 0, 1)
+    row.Description:SetShadowOffset(0, 0)
+    row.Shield = CreateFrame("Frame", nil, row)
+    row.Shield:SetSize(56, 56)
+    row.Shield:SetPoint("TOPRIGHT", -6, 0)
+    row.Shield.Icon = Tex(row.Shield, "BACKGROUND", ACH .. "UI-Achievement-Shields", 0, .5, 0, .5)
+    row.Shield.Icon:SetSize(58, 56)
+    row.Shield.Icon:SetPoint("TOPRIGHT", 0, -5)
+    row.Shield.Points = FS(row.Shield, "OVERLAY", "AchievementPointsFont", "GameFontHighlightLarge")
+    row.Shield.Points:SetSize(46, 16)
+    row.Shield.Points:SetPoint("TOPRIGHT", -6, -22)
+    row.PlusMinus = Tex(row, "OVERLAY", ACH .. "UI-Achievement-PlusMinus", 0, .5, 0, .25)
+    row.PlusMinus:SetSize(15, 15)
+    row.PlusMinus:SetPoint("TOPLEFT", 52, -9)
+    row.lines, row.buttons = {}, {}
+    row:SetScript("OnClick", function(self)
+        routeExpanded[self.zone.name] = not routeExpanded[self.zone.name] or nil
+        UI.RefreshList()
+    end)
+    frame.routeRows[i] = row
+    return row
+end
+
+local function FillRouteZone(row, z)
+    local n, b, y = 0, 0, ROW_HEIGHT - 4
+    local function line(text, x, icon, status, repeatable)
+        n = n + 1
+        local fs = RowLine(row, n)
+        fs:ClearAllPoints()
+        fs:SetPoint("TOPLEFT", x, -y)
+        fs:SetText(text)
+        if icon then SetStatusIcon(fs.icon, status, repeatable); fs.icon:Show() else fs.icon:Hide() end
+        fs:Show()
+        local lineY = y
+        y = y + math.max(14, fs:GetStringHeight()) + 3
+        return lineY
+    end
+    local fid = ns.db.routeFaction
+    for _, h in ipairs(Hubs(z)) do
+        local where = h.name or "Quest givers"
+        if h.x then where = where .. (" (%.0f, %.0f)"):format(h.x, h.y) end
+        local lineY = line(Color(("%s · %d quest%s · %s"):format(where, #h.quests, #h.quests == 1 and "" or "s", ns.FormatRep(h.rep)), 1, 0.82, 0), 30)
+        if h.x and Data.CanPin(h) then
+            b = b + 1
+            local btn = RowButton(row, b)
+            btn:SetText("Map pin")
+            btn:SetWidth(70)
+            btn:ClearAllPoints()
+            btn:SetPoint("TOPRIGHT", row, "TOPRIGHT", -12, -lineY + 2)
+            local hub = h
+            btn:SetScript("OnClick", function() Data.SetPin(hub, hub.name) end)
+            btn:Show()
+        end
+        for _, e in ipairs(h.quests) do
+            local info = e.info
+            local extra = ""
+            if fid and #info.rep > 1 then extra = (" |cff999999(+%d more)|r"):format(#info.rep - 1) end
+            local lvl = info.questLevel and ("[" .. info.questLevel .. "] ") or ""
+            line(("%s%s  |cff19ff19%s|r%s"):format(lvl, info.name, ns.FormatRep(e.amount), extra), 62, true, e.status, info.repeatable)
+        end
+        y = y + 4
+    end
+    for i = n + 1, #row.lines do row.lines[i]:Hide(); row.lines[i].icon:Hide() end
+    for i = b + 1, #row.buttons do row.buttons[i]:Hide() end
+    return y + 6
+end
+
+local function ShowRoute()
+    HideContent()
+    frame.Strip.Title:SetText("Where to go")
+    local top = ShowFilterInfo()
+    local here = CurrentZoneName()
+    local zones = ComputeRoute()
+    local y = top - 18
+    local shown = math.min(#zones, 20)
+    for i = 1, shown do
+        local z = zones[i]
+        local row = RouteRow(i)
+        row.zone = z
+        row.Rank:SetText(i)
+        row.Label:SetText(z.name .. (z.name == here and "  |cff19ff19(you are here)|r" or ""))
+        local parts = { ("%d quest%s"):format(z.count, z.count == 1 and "" or "s") }
+        if z.minL then parts[#parts + 1] = z.minL == z.maxL and ("level %d"):format(z.minL) or ("levels %d–%d"):format(z.minL, z.maxL) end
+        parts[#parts + 1] = ("%d available now"):format(z.ready)
+        row.Description:SetText(table.concat(parts, " · "))
+        row.Shield.Points:SetText(ns.RepWhole(z.rep))
+        local open = routeExpanded[z.name]
+        row.PlusMinus:SetTexCoord(open and .5 or 0, open and 1 or .5, 0, .25)
+        local height = ROW_HEIGHT
+        if open then
+            height = FillRouteZone(row, z)
+        else
+            for _, fs in ipairs(row.lines) do fs:Hide(); fs.icon:Hide() end
+            for _, btn in ipairs(row.buttons) do btn:Hide() end
+        end
+        row:SetHeight(height)
+        row.Background:SetTexCoord(0, 1, math.max(0, 1 - (height / 256)), 1)
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", 6, -y)
+        row:Show()
+        y = y + height + 2
+    end
+    if #zones == 0 then
+        frame.Message:SetText(FiltersAreDefault() and "No reputation quests left to do." or "No quests match your filters.")
+        frame.Message:Show()
+        y = y + 80
+    end
+    frame.Content:SetHeight(y + 10)
+end
+
 function UI.RefreshList()
     if not frame or not frame:IsShown() or Data.state ~= "ready" then return end
     if frame.Strip.Sort.GenerateMenu then frame.Strip.Sort:GenerateMenu() end
-    if selected == "summary" then ShowSummary() else ShowFaction(selected) end
+    if frame.Strip.Route.GenerateMenu then frame.Strip.Route:GenerateMenu() end
+    if selected == "summary" then ShowSummary()
+    elseif selected == "route" then ShowRoute()
+    else ShowFaction(selected) end
 end
 
 function UI.Refresh()
     if not frame or not frame:IsShown() then return end
     frame.Tab1:SetSelected(mode == "character")
     frame.Tab2:SetSelected(mode == "account")
-    local isFaction = selected ~= "summary"
+    local isFaction = selected ~= "summary" and selected ~= "route"
     frame.Strip.Sort:SetShown(isFaction)
     frame.Strip.Search:SetShown(isFaction)
+    frame.Strip.Route:SetShown(selected == "route")
+    frame.Strip.Filter:ClearAllPoints()
+    frame.Strip.Filter:SetPoint("RIGHT", selected == "route" and frame.Strip.Route or frame.Strip.Sort, "LEFT", -8, 0)
     if frame.Strip.Filter.ValidateResetState then frame.Strip.Filter:ValidateResetState() end
 
     if Data.state ~= "ready" then

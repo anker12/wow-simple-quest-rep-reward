@@ -396,7 +396,20 @@ local function PickSpawn(spawns, preferArea)
 end
 
 -- { name, kind = "npc"|"object"|"item", areaID, x, y } for whoever starts the quest.
+local giverCache = {}
+local GiverUncached
+
 function Data.Giver(info)
+    if not info then return nil end
+    local cached = giverCache[info.id]
+    if cached == nil then
+        cached = GiverUncached(info) or false
+        giverCache[info.id] = cached
+    end
+    return cached or nil
+end
+
+function GiverUncached(info)
     local db = ns.GetQuestieDB()
     local sb = info and info.startedBy
     if not db or type(sb) ~= "table" then return nil end
