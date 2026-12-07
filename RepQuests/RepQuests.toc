@@ -1,0 +1,14 @@
+## Interface: 16001
+## Title: RepQuests
+## Notes: Every reputation quest in one place, plus reputation shown next to quest rewards.
+## Author: anker12
+## Version: 2.0.0
+## IconTexture: Interface\Icons\Achievement_Reputation_01
+## OptionalDeps: Questie, TomTom
+## SavedVariables: RepQuestsDB
+
+Core.lua
+Data.lua
+RewardTiles.lua
+UI.lua
+Options.lua

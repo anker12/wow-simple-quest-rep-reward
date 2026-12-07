@@ -1,47 +1,17 @@
--- QuestRepReward: shows reputation gains next to the other quest rewards.
+-- RepQuests: reputation tiles in the quest reward panels (NPC dialog, quest
+-- log, and the log on the world map).
 --
--- Data sources, in order:
---   1. Any reputation-reward API the client exposes for the quest.
---   2. What the addon has seen you (or your alts) actually earn when turning
---      that quest in. Learned values are saved account-wide.
+-- Where the numbers come from, in order:
+--   1. What you actually earned turning the quest in before (saved account-wide).
+--   2. The game's quest-log reputation API (quests in your log).
+--   3. Questie's quest database (also quests you haven't accepted yet).
 
-local ADDON = ...
-local ICON = "Interface\\Icons\\Achievement_Reputation_01"
+local ADDON, ns = ...
 local CAPTURE_WINDOW = 1.5 -- seconds around a turn-in that rep gains count
 
-QuestRepRewardDB = QuestRepRewardDB or {}
-
-local debug = { hookCalls = 0 } -- state shown by /qrr
-
-QuestRepRewardDB._scale = nil -- no longer used; the API is in hundredths
-
--- Questie's quest database, if Questie is installed.
-local function GetQuestieDB()
-    if not QuestieLoader or not QuestieLoader.ImportModule then return nil end
-    local ok, db = pcall(QuestieLoader.ImportModule, QuestieLoader, "QuestieDB")
-    if ok and type(db) == "table" and type(db.QueryQuestSingle) == "function" then return db end
-    return nil
-end
-
----------------------------------------------------------------------------
--- Helpers
----------------------------------------------------------------------------
-
-local function FactionName(factionID)
-    if C_MajorFactions and C_MajorFactions.GetMajorFactionData then
-        local data = C_MajorFactions.GetMajorFactionData(factionID)
-        if data and data.name then return data.name end
-    end
-    if C_Reputation and C_Reputation.GetFactionDataByID then
-        local data = C_Reputation.GetFactionDataByID(factionID)
-        if data and data.name then return data.name end
-    end
-    if GetFactionInfoByID then
-        local name = GetFactionInfoByID(factionID)
-        if name then return name end
-    end
-    return nil
-end
+local debug = { hookCalls = 0 } -- state shown by /rep debug
+local FactionName = ns.FactionName
+local function Learned() return ns.db and ns.db.learned or {} end
 
 local function AddApiRewards(list, rewards)
     if type(rewards) ~= "table" then return end
@@ -55,7 +25,7 @@ end
 
 local function GetLearned(questID)
     local list = {}
-    local learned = questID and QuestRepRewardDB[questID]
+    local learned = questID and Learned()[questID]
     if type(learned) == "table" then
         for name, amount in pairs(learned) do
             if type(amount) == "number" and name:sub(1, 1) ~= "_" then
@@ -97,7 +67,7 @@ local function GetRepRewards(questID, isLog)
 
     -- Questie's database: also covers quests that aren't in your log yet.
     if #list == 0 and questID then
-        local db = GetQuestieDB()
+        local db = ns.GetQuestieDB()
         local ok, rep = false, nil
         if db then ok, rep = pcall(db.QueryQuestSingle, questID, "reputationReward") end
         if ok and type(rep) == "table" then
@@ -141,12 +111,12 @@ local function CreateRewardButton(parent, small)
         b.Name:SetJustifyH("LEFT")
     end
     if b.Count then b.Count:Hide() end
-    b.Icon:SetTexture(ICON)
+    b.Icon:SetTexture(ns.ICON)
     b:EnableMouse(true)
     b:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:SetText(self.factionName or "", 1, 1, 1)
-        GameTooltip:AddLine(("%+d reputation"):format(self.amount or 0), 0, 1, 0)
+        GameTooltip:AddLine(ns.FormatRep(self.amount or 0, true) .. " reputation", 0, 1, 0)
         if self.learned then
             GameTooltip:AddLine("Learned from a previous turn-in.", 0.6, 0.6, 0.6, true)
         end
@@ -197,7 +167,7 @@ end
 local function Update(rewardsFrame, questID, isLog)
     if containers[rewardsFrame] then containers[rewardsFrame]:Hide() end
     debug.lastRewardsFrame = rewardsFrame:GetName() or "unnamed"
-    if not questID or questID == 0 then return end
+    if not questID or questID == 0 or not ns.db or not ns.db.rewardTiles then return end
 
     local rewards, learned = GetRepRewards(questID, isLog)
     debug.lastQuest, debug.lastIsLog, debug.lastCount = questID, isLog, #rewards
@@ -223,7 +193,7 @@ local function Update(rewardsFrame, questID, isLog)
         local b = c.buttons[i] or CreateRewardButton(c, c.small)
         c.buttons[i] = b
         b.factionName, b.amount, b.learned = r.name, r.amount, learned
-        b.Name:SetText(r.name .. "\n|cffffffff" .. ("%+d"):format(r.amount) .. "|r")
+        b.Name:SetText(r.name .. "\n|cffffffff" .. ns.FormatRep(r.amount) .. "|r")
         rowH = rowH or (b:GetHeight() + 4)
         local col, row = (i - 1) % 2, math.floor((i - 1) / 2)
         b:ClearAllPoints()
@@ -347,16 +317,17 @@ local recentGains = {}   -- { time, name, amount }
 local pendingQuest, pendingTime
 
 local function Record(questID, name, amount)
-    local entry = QuestRepRewardDB[questID]
+    local db = Learned()
+    local entry = db[questID]
     if not entry or entry._time ~= pendingTime then
         entry = { _time = pendingTime }
-        QuestRepRewardDB[questID] = entry
+        db[questID] = entry
     end
     entry[name] = (entry[name] or 0) + amount
 end
 
 local function Finish()
-    local entry = pendingQuest and QuestRepRewardDB[pendingQuest]
+    local entry = pendingQuest and Learned()[pendingQuest]
     if entry then entry._time = nil end
     pendingQuest, pendingTime = nil, nil
 end
@@ -401,17 +372,12 @@ f:SetScript("OnEvent", function(_, event, arg1)
 end)
 
 ---------------------------------------------------------------------------
--- /qrr: diagnostics
+-- /rep debug: diagnostics
 ---------------------------------------------------------------------------
 
-local function P(...) print("|cffffd200QRR:|r", ...) end
+local function P(...) print("|cffffd200RepQuests:|r", ...) end
 
-SLASH_QUESTREPREWARD1 = "/qrr"
-SlashCmdList.QUESTREPREWARD = function(msg)
-    if msg and msg:lower():match("^%s*probe") then
-        QRR_RunProbe()
-        return
-    end
+function ns.RewardDebug()
     local _, _, _, toc = GetBuildInfo()
     P("client interface", tostring(toc), "| updates:", debug.hookCalls,
       "| frames: map", MapQuestInfoRewardsFrame and tostring(MapQuestInfoRewardsFrame:IsVisible()) or "missing",
@@ -421,7 +387,7 @@ SlashCmdList.QUESTREPREWARD = function(msg)
     if debug.lastError then P("|cffff4040last error:|r", tostring(debug.lastError)) end
 
     local n = 0
-    for qid, entry in pairs(QuestRepRewardDB) do
+    for qid, entry in pairs(Learned()) do
         if type(qid) == "number" and type(entry) == "table" then
             n = n + 1
             for fname, amt in pairs(entry) do
@@ -429,7 +395,7 @@ SlashCmdList.QUESTREPREWARD = function(msg)
             end
         end
     end
-    P("learned quests:", n, "| Questie DB:", GetQuestieDB() and "found" or "not found",
+    P("learned quests:", n, "| Questie DB:", ns.GetQuestieDB() and "found" or "not found",
       "| last rep chat message:", tostring(debug.lastRepMsg))
     P("rep patterns:", #patterns, "| FACTION_STANDING_INCREASED =", tostring(FACTION_STANDING_INCREASED))
 
@@ -450,7 +416,7 @@ SlashCmdList.QUESTREPREWARD = function(msg)
     P("rep reward APIs:", #found > 0 and table.concat(found, ", ") or "none")
 
     local qid = C_QuestLog and C_QuestLog.GetSelectedQuest and C_QuestLog.GetSelectedQuest()
-    local db = qid and qid ~= 0 and GetQuestieDB()
+    local db = qid and qid ~= 0 and ns.GetQuestieDB()
     if db then
         local ok, rep = pcall(db.QueryQuestSingle, qid, "reputationReward")
         local parts = {}

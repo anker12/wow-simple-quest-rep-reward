@@ -1,18 +1,31 @@
-# Quest Rep Reward
+# RepQuests
 
-A tiny addon for **World of Warcraft: Forever** that shows a quest's reputation reward in the
-Rewards section, next to XP, gold and items, styled like the built-in reward buttons.
+A reputation addon for **World of Warcraft: Forever**. It keeps every reputation quest in one place, and
+shows reputation next to the other quest rewards.
 
-Works in the quest log / world map quest details and in the NPC quest dialog.
+## Features
+- **Reputation window** (`/rep`, the minimap button, or **Quests** in the Reputation tab's faction details)
+  styled like the achievements window:
+  - **Summary**: how much reputation is still available from quests, per faction.
+  - **One list per faction**: every quest your character can do, with its reputation, level, zone and status
+    (done, in your log, available, needs an earlier quest, needs a higher level).
+  - Click a quest to see its **quest chain** with progress, **where it starts**, a **map pin** button
+    (TomTom if installed, otherwise the game's own pin), other factions it rewards and a Wowhead link.
+  - **Account** tab: progress across all your characters that have logged in with the addon.
+  - Quests your character can never do (other race, class, side or quest branch) and profession quests are hidden.
+    Repeatable and daily quests are optional.
+- **Reward tiles**: reputation shows under "You will receive" in the NPC quest window and both quest logs.
+
+## Requirements
+[Questie](https://www.curseforge.com/wow/addons/questie) for the quest list. The reward tiles work without it,
+for quests in your log.
 
 ## Install
-Copy the `QuestRepReward` folder into `World of Warcraft/_forever_/Interface/AddOns/`
-(the folder for your Forever client) and enable it on the character select screen.
+Copy the `RepQuests` folder into your Forever client's `Interface/AddOns/` folder.
+If you used the earlier `QuestRepReward` addon, delete that folder.
 
-## Where the numbers come from
-1. What you actually earned when you turned that quest in before (saved account-wide).
-2. The game's quest-log reputation API (quests in your log).
-3. [Questie](https://www.curseforge.com/wow/addons/questie)'s quest database, if installed
-   (also covers quests offered by an NPC that aren't in your log yet).
-
-Type `/qrr` in chat for diagnostics.
+## Commands
+- `/rep`: open or close the window
+- `/rep minimap`: show or hide the minimap button
+- `/rep config`: settings
+- `/rep debug`: diagnostics for the reward tiles
