@@ -116,6 +116,205 @@ local function StatusText(info, status)
 end
 
 ---------------------------------------------------------------------------
+-- Filters (zone, level, status) and sorting
+---------------------------------------------------------------------------
+
+local STATUS_GROUPS = {
+    { key = "available", label = "Available" },
+    { key = "active",    label = "In your quest log" },
+    { key = "locked",    label = "Needs an earlier quest" },
+    { key = "level",     label = "Needs a higher level" },
+    { key = "done",      label = "Completed" },
+}
+local GROUP_OF = {
+    available = "available", other = "available", complete = "active", active = "active",
+    locked = "locked", lockedrep = "locked", level = "level", done = "done",
+}
+
+local function F()
+    local f = ns.db.filters
+    if not f then
+        f = { status = {}, levelMode = "all", ranges = {}, zone = nil }
+        for _, g in ipairs(STATUS_GROUPS) do f.status[g.key] = true end
+        f.status.done = ns.db.showCompleted ~= false
+        ns.db.filters = f
+    end
+    return f
+end
+
+local function FiltersAreDefault()
+    local f = F()
+    for _, g in ipairs(STATUS_GROUPS) do
+        if not f.status[g.key] then return false end
+    end
+    return f.levelMode == "all" and f.zone == nil and not ns.db.showRepeatable
+end
+
+local function ResetFilters()
+    local f = F()
+    for _, g in ipairs(STATUS_GROUPS) do f.status[g.key] = true end
+    f.levelMode, f.zone = "all", nil
+    wipe(f.ranges)
+    ns.db.showRepeatable = false
+    ns.db.showCompleted = true
+end
+
+local function QuestLevel(info)
+    return tonumber(info.questLevel) or tonumber(info.requiredLevel) or 0
+end
+
+local function Bracket(level)
+    return math.floor((math.max(1, level) - 1) / 10)
+end
+
+local function BracketLabel(b)
+    return ("Levels %d–%d"):format(b * 10 + 1, b * 10 + 10)
+end
+
+local function CurrentZoneName()
+    local mapID = C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+    local info = mapID and C_Map.GetMapInfo(mapID)
+    return info and info.name
+end
+
+local function ZoneOf(info)
+    return Data.ZoneText(info) or "Other"
+end
+
+-- ignoreDone: the summary counts completed quests even when they're hidden.
+local function PassesFilters(info, status, ignoreDone)
+    local f = F()
+    local group = GROUP_OF[status] or "available"
+    if not f.status[group] and not (ignoreDone and group == "done") then return false end
+    if f.levelMode ~= "all" then
+        local me = UnitLevel("player")
+        if f.levelMode == "near" then
+            if math.abs(QuestLevel(info) - me) > 5 then return false end
+        elseif f.levelMode == "upto" then
+            if (tonumber(info.requiredLevel) or QuestLevel(info)) > me then return false end
+        elseif f.levelMode == "ranges" then
+            if not f.ranges[Bracket(QuestLevel(info))] then return false end
+        end
+    end
+    if f.zone then
+        local want = f.zone == "current" and CurrentZoneName() or f.zone
+        if ZoneOf(info) ~= want then return false end
+    end
+    return true
+end
+
+local function FilterSummaryText()
+    if FiltersAreDefault() then return nil end
+    local f, parts = F(), {}
+    if f.zone then parts[#parts + 1] = f.zone == "current" and ("Current zone (" .. (CurrentZoneName() or "?") .. ")") or f.zone end
+    if f.levelMode == "near" then parts[#parts + 1] = "Near my level"
+    elseif f.levelMode == "upto" then parts[#parts + 1] = "Up to my level"
+    elseif f.levelMode == "ranges" then
+        local list = {}
+        for b in pairs(f.ranges) do list[#list + 1] = b end
+        table.sort(list)
+        for i, b in ipairs(list) do list[i] = ("%d–%d"):format(b * 10 + 1, b * 10 + 10) end
+        parts[#parts + 1] = "Levels " .. table.concat(list, ", ")
+    end
+    local hidden = {}
+    for _, g in ipairs(STATUS_GROUPS) do
+        if not f.status[g.key] then hidden[#hidden + 1] = g.label:lower() end
+    end
+    if #hidden > 0 then parts[#parts + 1] = "hiding " .. table.concat(hidden, ", ") end
+    if ns.db.showRepeatable then parts[#parts + 1] = "with repeatables" end
+    return "Filtered: " .. table.concat(parts, " · ")
+end
+
+-- All quests the current view draws from (one faction, or every faction).
+local function ViewPool()
+    local pool, seen = {}, {}
+    local factions = selected ~= "summary" and { selected } or Data.factions
+    for _, fid in ipairs(factions) do
+        for _, info in ipairs(Data.FactionQuests(fid, profile)) do
+            if not seen[info.id] then seen[info.id] = true; pool[#pool + 1] = info end
+        end
+    end
+    return pool
+end
+
+local function SetupFilterMenu(dropdown)
+    dropdown:SetupMenu(function(_, root)
+        local f = F()
+        root:CreateTitle("Status")
+        for _, g in ipairs(STATUS_GROUPS) do
+            root:CreateCheckbox(g.label,
+                function() return f.status[g.key] end,
+                function() f.status[g.key] = not f.status[g.key]; if g.key == "done" then ns.db.showCompleted = f.status.done end; UI.Refresh() end)
+        end
+        root:CreateCheckbox("|cff4fa3ffRepeatable and daily quests|r",
+            function() return ns.db.showRepeatable end,
+            function() ns.db.showRepeatable = not ns.db.showRepeatable; UI.Refresh() end)
+
+        root:CreateDivider()
+        local levels = root:CreateButton("Level")
+        local function setMode(mode) f.levelMode = mode; wipe(f.ranges); UI.Refresh() end
+        levels:CreateRadio("All levels", function() return f.levelMode == "all" end, function() setMode("all") end)
+        levels:CreateRadio(("Near my level (%d ±5)"):format(UnitLevel("player")), function() return f.levelMode == "near" end, function() setMode("near") end)
+        levels:CreateRadio("Up to my level", function() return f.levelMode == "upto" end, function() setMode("upto") end)
+        levels:CreateDivider()
+        local brackets, list = {}, {}
+        for _, info in ipairs(ViewPool()) do
+            local b = Bracket(QuestLevel(info))
+            if not brackets[b] then brackets[b] = 0; list[#list + 1] = b end
+            brackets[b] = brackets[b] + 1
+        end
+        table.sort(list)
+        for _, b in ipairs(list) do
+            levels:CreateCheckbox(("%s |cff999999(%d)|r"):format(BracketLabel(b), brackets[b]),
+                function() return f.levelMode == "ranges" and f.ranges[b] end,
+                function()
+                    if f.levelMode ~= "ranges" then wipe(f.ranges); f.levelMode = "ranges" end
+                    f.ranges[b] = not f.ranges[b] or nil
+                    if not next(f.ranges) then f.levelMode = "all" end
+                    UI.Refresh()
+                end)
+        end
+
+        local zones = root:CreateButton("Zone")
+        local function setZone(z) f.zone = z; UI.Refresh() end
+        zones:CreateRadio("All zones", function() return f.zone == nil end, function() setZone(nil) end)
+        zones:CreateRadio(("Current zone |cff999999(%s)|r"):format(CurrentZoneName() or "?"), function() return f.zone == "current" end, function() setZone("current") end)
+        zones:CreateDivider()
+        local counts, names = {}, {}
+        for _, info in ipairs(ViewPool()) do
+            local z = ZoneOf(info)
+            if not counts[z] then counts[z] = 0; names[#names + 1] = z end
+            counts[z] = counts[z] + 1
+        end
+        table.sort(names)
+        for _, z in ipairs(names) do
+            zones:CreateRadio(("%s |cff999999(%d)|r"):format(z, counts[z]), function() return f.zone == z end, function() setZone(z) end)
+        end
+        if zones.SetScrollMode then zones:SetScrollMode(400) end
+    end)
+    if dropdown.SetDefaultCallback then
+        dropdown:SetDefaultCallback(function() ResetFilters(); UI.Refresh() end)
+        dropdown:SetIsDefaultCallback(FiltersAreDefault)
+    end
+end
+
+local SORT_LABELS = { rep = "Reputation", level = "Level", name = "Name", zone = "Zone" }
+
+local function SetupSortMenu(dropdown)
+    dropdown:SetupMenu(function(_, root)
+        for _, key in ipairs({ "rep", "level", "name", "zone" }) do
+            root:CreateRadio(SORT_LABELS[key], function() return ns.db.sort == key end, function() ns.db.sort = key; UI.RefreshList() end)
+        end
+        root:CreateDivider()
+        root:CreateCheckbox("Group by zone", function() return ns.db.groupByZone end,
+            function() ns.db.groupByZone = not ns.db.groupByZone; UI.RefreshList() end)
+    end)
+    if dropdown.SetSelectionText then
+        dropdown:SetSelectionText(function() return "Sort: " .. (SORT_LABELS[ns.db.sort] or "Reputation") end)
+    end
+end
+
+---------------------------------------------------------------------------
 -- Tabs (achievement-window style)
 ---------------------------------------------------------------------------
 
@@ -271,7 +470,7 @@ local function BuildFrame()
     strip.Title = FS(strip, "ARTWORK", "GameFontNormal")
     strip.Title:SetPoint("LEFT", 6, 0)
     strip.Title:SetJustifyH("LEFT")
-    strip.Title:SetWidth(150)
+    strip.Title:SetWidth(130)
     strip.Title:SetWordWrap(false)
 
     local search = CreateFrame("EditBox", nil, strip, "SearchBoxTemplate")
@@ -283,42 +482,16 @@ local function BuildFrame()
     end)
     strip.Search = search
 
-    local sortBtn = CreateFrame("Button", nil, strip, "UIPanelButtonTemplate")
-    sortBtn:SetSize(96, 22)
-    sortBtn:SetPoint("RIGHT", search, "LEFT", -10, 0)
-    sortBtn:SetScript("OnClick", function()
-        local order = { "rep", "level", "name", "zone" }
-        local i = 1
-        for k, v in ipairs(order) do if v == ns.db.sort then i = k end end
-        ns.db.sort = order[i % #order + 1]
-        UI.RefreshList()
-    end)
-    strip.Sort = sortBtn
+    local sortDD = CreateFrame("DropdownButton", nil, strip, "WowStyle1DropdownTemplate")
+    sortDD:SetWidth(118)
+    sortDD:SetPoint("RIGHT", search, "LEFT", -10, 0)
+    SetupSortMenu(sortDD)
+    strip.Sort = sortDD
 
-    local function check(label, key, anchor, tip)
-        local cb = CreateFrame("CheckButton", nil, strip, "UICheckButtonTemplate")
-        cb:SetSize(24, 24)
-        cb:SetPoint("RIGHT", anchor, "LEFT", -6 - 0, 0)
-        local text = cb.Text or cb.text or FS(cb, "ARTWORK", "GameFontHighlightSmall")
-        text:ClearAllPoints()
-        text:SetPoint("RIGHT", cb, "LEFT", -1, 1)
-        text:SetFontObject("GameFontHighlightSmall")
-        text:SetText(label)
-        cb.label = text
-        cb:SetScript("OnClick", function(self)
-            ns.db[key] = self:GetChecked() and true or false
-            UI.Refresh()
-        end)
-        cb:SetScript("OnEnter", function(self)
-            GameTooltip:SetOwner(self, "ANCHOR_TOP")
-            GameTooltip:SetText(tip, nil, nil, nil, nil, true)
-            GameTooltip:Show()
-        end)
-        cb:SetScript("OnLeave", GameTooltip_Hide)
-        return cb
-    end
-    strip.Completed = check("Done", "showCompleted", sortBtn, "Show quests you've already completed.")
-    strip.Repeatable = check("Repeatable", "showRepeatable", strip.Completed.label, "Include repeatable and daily quests (blue !).")
+    local filterDD = CreateFrame("DropdownButton", nil, strip, "WowStyle1FilterDropdownTemplate")
+    filterDD:SetPoint("RIGHT", sortDD, "LEFT", -8, 0)
+    SetupFilterMenu(filterDD)
+    strip.Filter = filterDD
 
     -- Right: the list area.
     local pane = CreateFrame("Frame", nil, f)
@@ -824,6 +997,7 @@ local SORTS = {
 local function HideContent()
     for _, r in ipairs(frame.rows) do r:Hide() end
     for _, b in ipairs(frame.bars) do b:Hide() end
+    for _, h in ipairs(frame.headers or {}) do h:Hide() end
     frame.Message:Hide()
 end
 
@@ -832,6 +1006,54 @@ local function ShowMessage(text)
     frame.Message:SetText(text)
     frame.Message:Show()
     frame.Content:SetHeight(200)
+end
+
+-- Faction summary with the current filters applied.
+local function FilteredSummary(factionID)
+    local s = { factionID = factionID, name = ns.FactionName(factionID), done = 0, remaining = 0, count = 0, left = 0 }
+    for _, info in ipairs(Data.FactionQuests(factionID, profile)) do
+        local status = profile.Status(info)
+        if PassesFilters(info, status, true) then
+            s.count = s.count + 1
+            if status == "done" then
+                s.done = s.done + 1
+            elseif not info.repeatable then
+                s.left = s.left + 1
+                s.remaining = s.remaining + Data.RepFor(info, factionID)
+            end
+        end
+    end
+    return s
+end
+
+-- "Filtered: ..." line at the top of the list. Returns where content starts.
+local function ShowFilterInfo()
+    local text = FilterSummaryText()
+    if not frame.FilterInfo then
+        frame.FilterInfo = FS(frame.Content, "OVERLAY", "GameFontNormalSmall")
+        frame.FilterInfo:SetPoint("TOPLEFT", 12, -8)
+        frame.FilterInfo:SetWidth(470)
+        frame.FilterInfo:SetJustifyH("LEFT")
+        frame.FilterInfo:SetWordWrap(false)
+    end
+    frame.FilterInfo:SetText(text or "")
+    frame.FilterInfo:SetShown(text ~= nil)
+    return text and 44 or 28
+end
+
+local function ZoneHeader(i)
+    frame.headers = frame.headers or {}
+    local h = frame.headers[i]
+    if h then return h end
+    h = CreateFrame("Frame", nil, frame.Content)
+    h:SetSize(440, 20)
+    local tex = Tex(h, "BACKGROUND", ACH .. "UI-Achievement-RecentHeader", 0, 1, 0, 0.71875)
+    tex:SetPoint("TOPLEFT", -20, 0)
+    tex:SetPoint("BOTTOMRIGHT", 20, 0)
+    h.Title = FS(h, "ARTWORK", "GameFontNormal")
+    h.Title:SetPoint("CENTER")
+    frame.headers[i] = h
+    return h
 end
 
 local function ShowSummary()
@@ -844,7 +1066,7 @@ local function ShowSummary()
         if a.remaining ~= b.remaining then return a.remaining > b.remaining end
         return a.name < b.name
     end)
-    local y = 28
+    local y = ShowFilterInfo()
     for i, s in ipairs(sorted) do
         local bar = SetupFactionBar(ProgressBar(i), s, true)
         bar:ClearAllPoints()
@@ -853,7 +1075,10 @@ local function ShowSummary()
         y = y + 34
     end
     frame.Content:SetHeight(y + 10)
-    if #sorted == 0 then ShowMessage("No reputation quests found for this character.") end
+    if #sorted == 0 then
+        frame.Message:SetText(FiltersAreDefault() and "No reputation quests found for this character." or "No quests match your filters.")
+        frame.Message:Show()
+    end
 end
 
 local function ShowFaction(factionID)
@@ -861,31 +1086,51 @@ local function ShowFaction(factionID)
     local s
     for _, x in ipairs(summaries) do if x.factionID == factionID then s = x end end
     frame.Strip.Title:SetText(ns.FactionName(factionID) or "")
+    local top = ShowFilterInfo()
     if not s then
-        ShowMessage("No quests you can do give reputation with this faction.")
-        return
+        s = FilteredSummary(factionID)
     end
     local bar = SetupFactionBar(ProgressBar(1), s, false)
     bar:ClearAllPoints()
-    bar:SetPoint("TOPLEFT", 12, -28)
+    bar:SetPoint("TOPLEFT", 12, -top)
     bar:Show()
 
     local list = {}
     for _, info in ipairs(Data.FactionQuests(factionID, profile)) do
-        local done = profile.IsDone(info.id)
-        if (ns.db.showCompleted or not done) and (searchText == "" or info.name:lower():find(searchText, 1, true)) then
-            info._done = done
+        local status = profile.Status(info)
+        if PassesFilters(info, status) and (searchText == "" or info.name:lower():find(searchText, 1, true)) then
+            info._done = status == "done"
+            info._zone = ZoneOf(info)
             list[#list + 1] = info
         end
     end
     local sort = SORTS[ns.db.sort] or SORTS.rep
+    local group = ns.db.groupByZone
     table.sort(list, function(a, b)
+        if group and a._zone ~= b._zone then
+            if a._zone == "Other" then return false end
+            if b._zone == "Other" then return true end
+            return a._zone < b._zone
+        end
         if a._done ~= b._done then return not a._done end
         return sort.fn(a, b, factionID)
     end)
 
-    local y = 64
+    local y = top + 36
+    local nHeaders, lastZone = 0, nil
+    local zoneCounts = {}
+    if group then for _, info in ipairs(list) do zoneCounts[info._zone] = (zoneCounts[info._zone] or 0) + 1 end end
     for i, info in ipairs(list) do
+        if group and info._zone ~= lastZone then
+            lastZone = info._zone
+            nHeaders = nHeaders + 1
+            local h = ZoneHeader(nHeaders)
+            h.Title:SetText(("%s |cffffffff(%d)|r"):format(lastZone, zoneCounts[lastZone]))
+            h:ClearAllPoints()
+            h:SetPoint("TOPLEFT", 26, -(y + 4))
+            h:Show()
+            y = y + 28
+        end
         local row = QuestRow(i)
         row:ClearAllPoints()
         row:SetPoint("TOPLEFT", 6, -y)
@@ -893,7 +1138,10 @@ local function ShowFaction(factionID)
     end
     for i = #list + 1, #frame.rows do frame.rows[i]:Hide() end
     if #list == 0 then
-        frame.Message:SetText(searchText ~= "" and "No quests match your search." or "Nothing left to do here.")
+        local msg = "Nothing left to do here."
+        if searchText ~= "" then msg = "No quests match your search."
+        elseif not FiltersAreDefault() then msg = "No quests match your filters." end
+        frame.Message:SetText(msg)
         frame.Message:Show()
         y = y + 80
     end
@@ -902,7 +1150,7 @@ end
 
 function UI.RefreshList()
     if not frame or not frame:IsShown() or Data.state ~= "ready" then return end
-    frame.Strip.Sort:SetText((SORTS[ns.db.sort] or SORTS.rep).label)
+    if frame.Strip.Sort.GenerateMenu then frame.Strip.Sort:GenerateMenu() end
     if selected == "summary" then ShowSummary() else ShowFaction(selected) end
 end
 
@@ -910,12 +1158,10 @@ function UI.Refresh()
     if not frame or not frame:IsShown() then return end
     frame.Tab1:SetSelected(mode == "character")
     frame.Tab2:SetSelected(mode == "account")
-    frame.Strip.Completed:SetChecked(ns.db.showCompleted)
-    frame.Strip.Repeatable:SetChecked(ns.db.showRepeatable)
     local isFaction = selected ~= "summary"
     frame.Strip.Sort:SetShown(isFaction)
     frame.Strip.Search:SetShown(isFaction)
-    frame.Strip.Completed:SetShown(isFaction)
+    if frame.Strip.Filter.ValidateResetState then frame.Strip.Filter:ValidateResetState() end
 
     if Data.state ~= "ready" then
         summaries = {}
@@ -945,7 +1191,7 @@ function UI.Refresh()
     summaries = {}
     local total = 0
     for _, fid in ipairs(Data.factions) do
-        local s = Data.FactionSummary(fid, profile)
+        local s = FilteredSummary(fid)
         if s.count > 0 then
             summaries[#summaries + 1] = s
             if s.remaining > 0 then total = total + s.remaining end

@@ -11,6 +11,10 @@ shows reputation next to the other quest rewards.
     (done, in your log, available, needs an earlier quest, needs a higher level).
   - Click a quest to see its **quest chain** with progress, **where it starts**, a **map pin** button
     (TomTom if installed, otherwise the game's own pin), other factions it rewards and a Wowhead link.
+  - **Filters**: status (available, in log, needs an earlier quest, needs a higher level, completed,
+    repeatable), level (near my level, up to my level, or 10-level brackets) and zone (including your
+    current zone). They also apply to the Summary, so it can answer "what rep can I get here, now".
+  - **Sorting** by reputation, level, name or zone, optionally **grouped by zone**, plus a search box.
   - **Account** tab: progress across all your characters that have logged in with the addon.
   - Quests your character can never do (other race, class, side or quest branch) and profession quests are hidden.
     Repeatable and daily quests are optional.

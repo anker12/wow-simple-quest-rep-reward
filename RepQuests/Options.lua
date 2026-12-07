@@ -121,7 +121,11 @@ local function CreateOptions()
     check("Include repeatable and daily quests", "Shown with a blue ! and not counted in \"rep still to gain\".",
         function() return ns.db.showRepeatable end, function(v) ns.db.showRepeatable = v end)
     check("Show completed quests in the list", "They're listed after the ones you haven't done.",
-        function() return ns.db.showCompleted end, function(v) ns.db.showCompleted = v end)
+        function() return ns.db.showCompleted end,
+        function(v)
+            ns.db.showCompleted = v
+            if ns.db.filters then ns.db.filters.status.done = v end
+        end)
     check("Show reputation in quest reward panels", "The faction tiles under \"You will receive\".",
         function() return ns.db.rewardTiles end, function(v) ns.db.rewardTiles = v end)
 
