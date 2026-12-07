@@ -407,7 +407,11 @@ end)
 local function P(...) print("|cffffd200QRR:|r", ...) end
 
 SLASH_QUESTREPREWARD1 = "/qrr"
-SlashCmdList.QUESTREPREWARD = function()
+SlashCmdList.QUESTREPREWARD = function(msg)
+    if msg and msg:lower():match("^%s*probe") then
+        QRR_RunProbe()
+        return
+    end
     local _, _, _, toc = GetBuildInfo()
     P("client interface", tostring(toc), "| updates:", debug.hookCalls,
       "| frames: map", MapQuestInfoRewardsFrame and tostring(MapQuestInfoRewardsFrame:IsVisible()) or "missing",
